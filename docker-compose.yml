@@ -1,0 +1,56 @@
+# =============================================================================
+# STEF-TWIN: ORQUESTADOR DECLARATIVO DE 5 CAPAS ATOMICAS Y PERFILES QA / LOCK
+# =============================================================================
+# Arquitectura Modular (Compose Specification include):
+#   1. Importa las 5 capas de produccion sin duplicar definiciones de red
+#      (stef_net se hereda automaticamente del modelo importado) y elimina de
+#      raiz las advertencias de contenedores huerfanos (orphan containers).
+#   2. Aisla dos servicios efimeros bajo perfiles explicitos (lock y qa) que
+#      NUNCA arrancan en produccion salvo invocacion deliberada con --profile:
+#        - stef-lock: regenera uv.lock dentro de Docker sin Python en el host.
+#        - stef-qa: ejecuta ruff, bandit y pytest (>=70% cobertura EOSC D3.1)
+#          sobre stef_net bajo usuario rootless (uid 10001) y cap_drop: ALL.
+# =============================================================================
+
+include:
+  - compose.state.yml
+  - compose.broker.yml
+  - compose.api.yml
+  - compose.worker.yml
+  - compose.ui.yml
+
+services:
+  stef-lock:
+    profiles:
+      - lock
+    image: ghcr.io/astral-sh/uv:0.12.10-python3.14-trixie-slim
+    container_name: stef-lock
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["tail", "-f", "/dev/null"]
+
+  stef-qa:
+    profiles:
+      - qa
+    build:
+      context: .
+      args:
+        COMPONENT: test
+    container_name: stef-qa
+    env_file: .env
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+    environment:
+      - API_BASE_URL=http://stef-api:8000
+      - COVERAGE_FILE=/tmp/.coverage
+      - RUFF_CACHE_DIR=/tmp/ruff_cache
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - stef_net
+    command: ["tail", "-f", "/dev/null"]

@@ -4,11 +4,20 @@
 # Database Backups
 *.dump
 *.sql
+# Excepcion explicita: versionar contratos DDL y semilla DML soberanos bajo db/
+!db/ddl/*.sql
+!db/dml/*.sql
 
 # Python Artifacts
 __pycache__/
 *.pyc
 .uv/
+.coverage
+.pytest_cache/
+.ruff_cache/
+# Bloqueo de entornos virtuales locales del host (ejecucion 100% Docker)
+.venv/
+venv/
 
 # OS Artifacts
 .DS_Store

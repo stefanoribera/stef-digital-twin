@@ -1,0 +1,37 @@
+# =============================================================================
+# STEF-TWIN: MANIFIESTO DE CITACION DE SOFTWARE CIENTIFICO (EOSC D3.1 [QC.Met])
+# =============================================================================
+# Estandar: Citation File Format (CFF) v1.2.0
+# Proposito: Habilita identificacion completa, atribucion legible por maquina,
+#            integracion automatica con Zenodo/DIGITAL.CSIC (asignacion de DOI)
+#            y validacion programatica bajo SQAaaS de EOSC-Synergy.
+# =============================================================================
+
+cff-version: "1.2.0"
+type: software
+title: "stef-twin: EOSC High-Energy Physics Digital Twin Pipeline"
+message: "If you use this software in research or EOSC infrastructure deployments, please cite it using the metadata from this file."
+version: "2.0.0"
+date-released: "2026-11-26"
+license: Apache-2.0
+repository-code: "https://github.com/stefanoribera/stef-digital-twin"
+abstract: >-
+  Event-driven five-tier microservice Digital Twin engineered under EOSC-Synergy
+  D3.1, D3.2, and D3.3 baselines. Combines a PostgreSQL 18 kinematic guardrail
+  Knowledge Base, asynchronous Redis FIFO backpressure, vectorized Polars
+  relativistic dimuon mass reconstruction, zero-copy ADBC Apache Arrow IPC
+  streaming, and FAIRsFAIR JSON-LD telemetry interoperability.
+authors:
+  - family-names: "Ribera"
+    given-names: "Stefano"
+keywords:
+  - "EOSC"
+  - "EOSC-Synergy"
+  - "FAIR Data"
+  - "JSON-LD"
+  - "CERN CMS"
+  - "Digital Twin"
+  - "Apache Arrow"
+  - "ADBC"
+  - "PostgreSQL 18"
+  - "Polars"

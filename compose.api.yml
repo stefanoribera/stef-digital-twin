@@ -10,14 +10,21 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      - .:/app:ro
+      # Montaje de minimo privilegio: aisla el codigo fuente sin exponer .env ni volcados en /app
+      - ./src:/app/src:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     networks:
       - stef_net
-    command: uvicorn src.api:app --host 0.0.0.0 --port 8000
+    command: uvicorn stef_twin.api.gateway:app --host 0.0.0.0 --port 8000
+    # Sondeo nativo HTTP sobre /health (EOSC SvcQC.Mon) sin instalar curl en la imagen slim
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     deploy:
       resources:
         limits:

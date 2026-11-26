@@ -1,12 +1,14 @@
 [project]
-name = "stef-digital-twin-core"
-version = "1.0.0"
+name = "stef-twin"
+version = "2.0.0"
+# Licencia SPDX explicita para cumplimiento EOSC-Synergy D3.1 [QC.Lic]
+license = "Apache-2.0"
 description = "EOSC Digital Twin Infrastructure"
 requires-python = "~=3.14.0"
 dependencies = [
     "python-dotenv>=1.0.0",
     "pydantic>=2.10.0",
-    "pyyaml>=6.0.3",
+    # pyyaml eliminado: la Base de Conocimiento fisica reside 100% en PostgreSQL 18
 ]
 
 [project.optional-dependencies]
@@ -22,6 +24,9 @@ api = [
 ]
 # Tier-2 Compute: Needs the async queue, math engine, and high-throughput transactional DB writer.
 compute = [
+    # Simuladores CLI (beam_simulator / telemetry_ingest) comparten la imagen compute
+    "httpx>=0.28.1",
+    "numpy>=2.0.0",
     "polars>=1.20.0",
     "psycopg[binary]>=3.2.0",
     "psycopg-pool>=3.2.0",
@@ -37,11 +42,39 @@ ui = [
 ]
 
 [build-system]
-requires = ["setuptools", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+# Mapeo explicito de distribucion PEP 621 (stef-twin) al paquete src/stef_twin
+[tool.hatch.build.targets.wheel]
+packages = ["src/stef_twin"]
+
+# Puertas de Calidad Automatizadas EOSC-Synergy D3.1 ([QC.Uni], [QC.Sty], [QC.Sec])
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.coverage.run]
+source = ["src/stef_twin"]
+branch = true
+
+[tool.coverage.report]
+# Umbral minimo obligatorio EOSC-Synergy D3.1 Seccion 3.2 [QC.Uni]
+fail_under = 70
+show_missing = true
+
+[tool.ruff]
+target-version = "py314"
+# Permite firmas def/async def en una sola linea fisica sin deshabilitar linting
+line-length = 160
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.bandit]
+targets = ["src/stef_twin"]
+exclude_dirs = ["tests"]
 
 [dependency-groups]
 dev = [
@@ -49,4 +82,7 @@ dev = [
     "httpx>=0.28.1",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.0.0",
+    "ruff>=0.8.0",
+    "bandit>=1.8.0",
 ]

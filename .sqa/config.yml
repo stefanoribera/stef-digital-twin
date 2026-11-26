@@ -1,0 +1,60 @@
+# =============================================================================
+# STEF-TWIN: PIPELINE AS CODE DECLARATIVO EOSC-SYNERGY D3.2 (JePL v2.1.0)
+# =============================================================================
+# Estandar: Software Quality Assurance as a Service (SQAaaS) / JePL
+# Mapeo Normativo (Tabla 3.1 de EOSC-Synergy D3.2):
+#   - qc_style      -> [QC.Sty] Analisis estatico PEP 8 / Py314 mediante Ruff
+#   - qc_security   -> [QC.Sec] Escaneo SAST OWASP mediante Bandit
+#   - qc_coverage   -> [QC.Uni] Cobertura >= 70% exigida en pyproject.toml
+#   - qc_functional -> [QC.Fun / D3.3] Contratos OpenAPI, Arrow IPC y FAIR JSON-LD
+#   - qc_doc        -> [QC.Doc / QC.Lic / QC.Met] Verificacion de LICENSE y CFF
+# =============================================================================
+
+config:
+  node_agent: "docker_compose"
+  deploy_template: "docker-compose.yml"
+  project_repos:
+    stef-digital-twin:
+      repo: "https://github.com/stefanoribera/stef-digital-twin.git"
+      branch: "main"
+
+sqa_criteria:
+  qc_style:
+    repos:
+      stef-digital-twin:
+        container: stef-qa
+        commands:
+          - ruff check src tests
+
+  qc_security:
+    repos:
+      stef-digital-twin:
+        container: stef-qa
+        commands:
+          - bandit -c pyproject.toml -r src/stef_twin
+
+  qc_coverage:
+    repos:
+      stef-digital-twin:
+        container: stef-qa
+        commands:
+          - pytest --cov -q
+
+  qc_functional:
+    repos:
+      stef-digital-twin:
+        container: stef-qa
+        commands:
+          - pytest tests/test_api_integration.py -v
+
+  qc_doc:
+    repos:
+      stef-digital-twin:
+        container: stef-qa
+        commands:
+          - python -c "import pathlib, yaml; assert pathlib.Path('CITATION.cff').is_file(); d = yaml.safe_load(pathlib.Path('CITATION.cff').read_text()); assert d['cff-version'] == '1.2.0' and d['license'] == 'Apache-2.0'"
+
+environment:
+  LANG: "C.UTF-8"
+
+timeout: 600

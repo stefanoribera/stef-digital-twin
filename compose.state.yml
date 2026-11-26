@@ -6,10 +6,16 @@ services:
     env_file: .env
     environment:
       - PGDATA=/var/lib/postgresql/data
+      # Ruta desacoplada del volcado binario para evitar colisiones de montaje en /opt/db:ro
+      - DB_DUMP_FILE=/opt/backup/backup.dump
     ports:
       - "127.0.0.1:${POSTGRES_PORT_EXT:-5440}:5432"
     volumes:
       - pgdata:/var/lib/postgresql
+      # Arbol soberano DDL/DML en solo lectura y gancho determinista de arranque en frio
+      - ./db:/opt/db:ro
+      - ./db/bootstrap_db.sh:/docker-entrypoint-initdb.d/00_bootstrap.sh:ro
+      - ./backup.dump:/opt/backup/backup.dump:ro
     networks:
       - stef_net
     command:

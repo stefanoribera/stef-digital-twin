@@ -1,32 +1,39 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+# Orquestador determinista de despliegue para las 5 capas atomicas de stef-twin (EOSC D3.1 [QC.Aud])
+set -euo pipefail
 
-echo "[*] Initializing EOSC Zero-Copy Infrastructure..."
+if [ ! -s .env ]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] ERROR CRITICO: archivo .env ausente o vacio (ver .env.example)."
+    exit 1
+fi
 
-echo "[*] Establishing isolated internal network (stef_net)..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Inicializando infraestructura Zero-Copy EOSC stef-twin v2.0..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Asegurando red puente aislada (stef_net)..."
 docker network create stef_net 2>/dev/null || true
 
-echo "[*] Deploying Tier-3 Sovereign State (PostgreSQL) and Tier-1 Broker (Redis)..."
-docker compose -f compose.state.yml -f compose.broker.yml up -d
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Desplegando Tier-3 (PostgreSQL 18) y Tier-1 (Redis)..."
+docker compose up -d stef-db stef-redis
 
-echo "[*] Probing PostgreSQL TCP socket for deterministic readiness..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Sondeando socket TCP de PostgreSQL 18 mediante pg_isready..."
 RETRIES=0
-# Dynamic polling loop via the pg_isready utility
-until docker compose -f compose.state.yml exec -T stef-db pg_isready -U stef_admin -d synchrotron_telemetry > /dev/null 2>&1; do
+# Sondeo activo determinista leyendo credenciales ya inyectadas en el contenedor stef-db
+until docker compose exec -T stef-db sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > /dev/null 2>&1; do
     if [ $RETRIES -ge 30 ]; then
-        echo "[-] FATAL: PostgreSQL failed to initialize within 30 seconds."
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] FALLO CRITICO: PostgreSQL 18 no respondio en 30 segundos."
         exit 1
     fi
-    echo "[-] Waiting for database allocation (Attempt $((RETRIES+1))/30)..."
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Esperando disponibilidad de PostgreSQL 18 (intento $((RETRIES+1))/30)..."
     sleep 1
     RETRIES=$((RETRIES+1))
 done
 
-echo "[+] Database is strictly operational. State layer secured."
-echo "[*] Compiling component-aware Docker images (API & Worker)..."
-docker compose -f compose.api.yml -f compose.worker.yml build
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Sincronizando esquemas DDL/DML e indices cubrientes en PostgreSQL 18..."
+docker compose exec -T stef-db sh /opt/db/bootstrap_db.sh
 
-echo "[*] Deploying Tier-2 Compute Engine..."
-docker compose -f compose.api.yml -f compose.worker.yml up -d
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Compilando imagenes multi-etapa conscientes de componente (api, compute, ui)..."
+docker compose build stef-api stef-worker stef-ui
 
-echo "[+] Phase 4 Backend Infrastructure is ONLINE."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Desplegando y verificando salud de las 5 capas sobre stef_net..."
+docker compose up -d --wait stef-db stef-redis stef-api stef-worker stef-ui
+
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Infraestructura completa stef-twin v2.0 (Tiers 0-4) OPERATIVA."

@@ -9,14 +9,26 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
-      - .:/app:ro
+      # Terminal pasivo sin credenciales: aisla src/ sin montar .env en /app
+      - ./src:/app/src:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     networks:
       - stef_net
-    command: streamlit run src/ui.py --server.port=8501 --server.address=0.0.0.0
+    command: streamlit run src/stef_twin/ui/app_kinematics.py --server.port=8501 --server.address=0.0.0.0
+    # Variables publicas de enrutamiento y bloqueo de telemetria externa (EOSC SvcQC.Pol)
+    environment:
+      - API_URL=http://stef-api:8000
+      - STREAMLIT_SERVER_HEADLESS=true
+      - STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+    # Sondeo nativo sobre el endpoint interno Tornado de Streamlit (EOSC SvcQC.Mon)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     deploy:
       resources:
         limits:

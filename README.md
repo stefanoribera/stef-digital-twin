@@ -7,6 +7,7 @@ This repository contains a Proof-of-Concept (PoC) data pipeline I engineered to 
 I aligned the architecture strictly with **European Open Science Cloud (EOSC-Synergy)** guidelines:
 
 * **D3.1 (Software Quality):** Containerized, decoupled microservices built via component-aware dependency trees.
+* **D3.2 (Service Integration / SQAaaS):** Declarative JePL Pipeline-as-Code (`.sqa/config.yml` + `Jenkinsfile`) automating `ruff` (`[QC.Sty]`), `bandit` SAST (`[QC.Sec]`), `pytest-cov` `>=70%` (`[QC.Uni]`), and `LICENSE`/`CITATION.cff` (`[QC.Lic]`/`[QC.Met]`).
 * **D3.3 (FAIR Data Principles):** Implementation of JSON-LD metadata for machine-actionable interoperability.
 
 ## 🏗️ System Architecture
@@ -27,7 +28,7 @@ I shattered the monolithic infrastructure into an event-driven, fully asynchrono
 
 
 4. **Tier-3: Sovereign State (`PostgreSQL 18` + `pgvector`)**
-* Persistent storage layer for validated physics events, mounted outside the container lifecycle to prevent version boundary corruption.
+* Persistent storage layer hosting `public.telemetry`, `public.physics_events`, and the DB-centric `core`/`physics` Knowledge Base (`kinematic_guardrails`, `particle_resonances`, `fair_dataset_profiles`, and SAP T100 templates) synchronized idempotently via `db/bootstrap_db.sh` with Index-Only Scan covering indexes.
 
 
 5. **Tier-4: Presentation Layer (`Streamlit` + `PyArrow`)**
@@ -62,31 +63,38 @@ I engineered this pipeline for absolute resilience in distributed Grid environme
 
 **Prerequisites:** Docker and Docker Compose.
 
+1. Configure `.env` from `.env.example`, then execute deterministic 5-tier deployment and PostgreSQL 18 schema synchronization:
+
 ```bash
-# 1. Clone the repository
-git clone https://github.com/stefanoribera/stef-digital-twin.git
-cd stef-digital-twin
-
-# 2. Sanitize the host environment (Clear ghost networks and poisoned volumes)
-docker compose -f compose.state.yml down -v
-docker network prune -f
-
-# 3. Execute deterministic infrastructure deployment
-./deploy.sh
-
-# 4. Ingest physics payloads to test the pipeline
-uv run python -m src.ingest
-
+bash ./deploy.sh
 ```
 
-*Access the Zero-Copy Dashboard at `[http://127.0.0.1:8501](http://127.0.0.1:8501)*`
+2. Verify idempotent synchrotron telemetry hydration inside Tier-2 (`stef-worker`):
+
+```bash
+docker compose exec stef-worker python -m stef_twin.sim.telemetry_ingest
+```
+
+3. Fire a bounded CERN CMS dimuon collision burst across `stef_net`:
+
+```bash
+docker compose exec -e BEAM_MAX_BATCHES=5 stef-worker python -m stef_twin.sim.beam_simulator
+```
+
+4. Execute the containerized EOSC-Synergy D3.1/D3.2/D3.3 Quality Gate (`ruff`, `bandit`, `pytest --cov >= 70%`):
+
+```bash
+docker compose --profile qa run --rm stef-qa sh -c "ruff check src tests && bandit -c pyproject.toml -r src/stef_twin && pytest --cov"
+```
+
+*Access the Zero-Copy Arrow IPC & FAIR JSON-LD Dashboard at `http://127.0.0.1:8501`.*
 
 ## 🗺️ Future Architectural Enhancements
 
 * [x] **Memory Optimization:** Implement Zero-Copy memory architecture using Apache Arrow and ADBC.
 * [x] **Observability:** Deploy an isolated Presentation Layer (Streamlit) communicating strictly via REST IPC streams.
 * [ ] **High Availability:** Refactor the deployment topology into Kubernetes Helm charts for auto-scaling Compute nodes.
-* [ ] **Quality Assurance:** Implement CI/CD Quality Gates (Pytest, strict 70% coverage threshold) to fulfill automated deployment requirements.
+* [x] **Quality Assurance (EOSC D3.1 & D3.2):** Implemented containerized CI/CD Quality Gates (`stef-qa`, `.sqa/config.yml`, `Jenkinsfile`) enforcing `ruff`, `bandit` SAST, and `pytest-cov` (`~80%` branch+statement coverage, exceeding the 70% baseline).
 
 ---
 

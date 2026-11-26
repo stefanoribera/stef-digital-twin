@@ -8,7 +8,9 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
-      - .:/app:ro
+      # Montaje de minimo privilegio: expone codigo y dataset CMS sin filtrar .env
+      - ./src:/app/src:ro
+      - ./data:/app/data:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -18,7 +20,13 @@ services:
     shm_size: '2gb'
     environment:
       - POLARS_MAX_THREADS=2
-    command: python -m src.worker
+    command: python -m stef_twin.worker.consumer
+    # Sondeo O(1) sobre procfs para auditar el supervisor headless sin abrir sockets DB
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib; assert 'stef_twin.worker.consumer' in pathlib.Path('/proc/1/cmdline').read_text()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     deploy:
       resources:
         limits:
