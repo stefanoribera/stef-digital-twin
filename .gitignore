@@ -22,4 +22,6 @@ venv/
 # OS Artifacts
 .DS_Store
 data/
+# Payloads de transferencia Carbon (solo disco local, nunca publicar en Git)
+docs/handover/
 *.egg-info/
