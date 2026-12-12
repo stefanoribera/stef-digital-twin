@@ -17,7 +17,11 @@ Fisica Relativista y Arquitectura de Alto Rendimiento:
 import asyncio
 import logging
 import math
+import os
+import secrets
 import signal
+import time
+from pathlib import Path
 
 import polars as pl
 import redis.asyncio as redis
@@ -40,12 +44,28 @@ from stef_twin.engine.schemas import CollisionPayload
 logger = logging.getLogger(__name__)
 
 type PhysicsEventRow = tuple[float, float, float, float, float, float, float, bool, str, int | None]
+type StreamEntry = tuple[str, dict[str, str]]
+type ValidStreamItem = tuple[str, CollisionPayload]
+type DlqEntry = tuple[str, str, str]
 
 INSERT_PHYSICS_EVENTS_SQL = """
     INSERT INTO public.physics_events (
         pt1, eta1, phi1, pt2, eta2, phi2, invariant_mass, is_z_boson, narrative, resonance_id
     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
+
+def is_heartbeat_fresh(heartbeat_path: str, max_age_sec: float = 30.0) -> bool:
+    """Verifica que el latido del worker exista y se encuentre dentro de la ventana permitida."""
+    path = Path(str(heartbeat_path))
+    if not path.is_file():
+        return False
+    try:
+        last_beat = float(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if not math.isfinite(last_beat):
+        return False
+    return bool((time.time() - last_beat) <= float(max_age_sec))
 
 
 def validate_raw_collision_batch(raw_messages: list[str], oracle: PhysicsOracle, worker_id: int = 0) -> list[CollisionPayload]:
@@ -66,6 +86,35 @@ def validate_raw_collision_batch(raw_messages: list[str], oracle: PhysicsOracle,
         valid_payloads.append(payload)
     return valid_payloads
 
+def partition_stream_entries(entries: list[StreamEntry], oracle: PhysicsOracle, worker_id: int = 0) -> tuple[list[ValidStreamItem], list[DlqEntry]]:
+    """Separa entradas del Redis Stream en eventos fisicos validos y registros para Dead-Letter Queue."""
+    valid_items: list[ValidStreamItem] = []
+    dlq_items: list[DlqEntry] = []
+
+    for entry_id, fields in entries:
+        eid = str(entry_id)
+        raw_json = str(fields.get("payload", "")) if isinstance(fields, dict) else ""
+        if not raw_json:
+            logger.warning("[Worker %d] Entrada %s sin campo payload enviada a DLQ.", int(worker_id), eid)
+            dlq_items.append((eid, "ERR_MISSING_PAYLOAD", ""))
+            continue
+
+        try:
+            payload = CollisionPayload.model_validate_json(raw_json)
+        except ValidationError as exc:
+            logger.warning("[Worker %d] Entrada %s invalida sintacticamente (%d errores) -> DLQ.", int(worker_id), eid, int(exc.error_count()))
+            dlq_items.append((eid, "ERR_SCHEMA_VALIDATION", raw_json))
+            continue
+
+        decision = oracle.evaluate_kinematics(payload)
+        if decision["status"] == "HARD_STOP":
+            logger.warning("[Worker %d] Entrada %s rechazada por PhysicsOracle (%s) -> DLQ.", int(worker_id), eid, str(decision["code"]))
+            dlq_items.append((eid, str(decision["code"]), raw_json))
+            continue
+
+        valid_items.append((eid, payload))
+
+    return valid_items, dlq_items
 
 def compute_dimuon_batch_kinematics(valid_payloads: list[CollisionPayload], oracle: PhysicsOracle) -> list[PhysicsEventRow]:
     """Calcula masa invariante vectorizada en Polars y clasifica resonancias Z0."""
@@ -123,6 +172,7 @@ class PhysicsWorkerPool:
         self._worker_cfg = worker_cfg or load_worker_settings()
         self._db_cfg = db_cfg or load_db_settings()
         self._redis_cfg = redis_cfg or load_redis_settings()
+        self._consumer_prefix = f"worker-{os.getpid()}-{secrets.token_hex(4)}"
         self.shutdown_event = asyncio.Event()
         self.db_pool = AsyncConnectionPool(self._db_cfg.uri, open=False)
         self.redis_client = redis.Redis(
@@ -133,65 +183,196 @@ class PhysicsWorkerPool:
         )
         self.oracle: PhysicsOracle | None = None
 
+    def touch_heartbeat(self) -> None:
+        """Actualiza atomicamente la marca temporal del latido en disco mediante rename POSIX."""
+        target = Path(self._worker_cfg.heartbeat_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f"{target.name}.tmp")
+        tmp_path.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+        tmp_path.replace(target)
+
+    async def ensure_consumer_group(self) -> None:
+        """Crea de forma idempotente el Consumer Group desde id=0 (MKSTREAM) sin omitir eventos previos."""
+        try:
+            await self.redis_client.xgroup_create(
+                name=str(self._redis_cfg.stream_name),
+                groupname=str(self._redis_cfg.consumer_group),
+                id="0",
+                mkstream=True,
+            )
+            logger.info(
+                "Consumer Group Redis 8 creado: stream=%s group=%s",
+                str(self._redis_cfg.stream_name),
+                str(self._redis_cfg.consumer_group),
+            )
+        except redis.ResponseError as exc:
+            if "BUSYGROUP" not in str(exc):
+                raise
+
+    async def reload_knowledge_base(self) -> None:
+        """Recarga atomicamente PhysicsOracle en RAM tras notificacion Pub/Sub de Tier-0."""
+        new_snapshot = await load_knowledge_base_async(self.db_pool)
+        if self.oracle is None:
+            self.oracle = PhysicsOracle(new_snapshot, default_language_iso=self._worker_cfg.default_language_iso)
+        else:
+            self.oracle.update_snapshot(new_snapshot)
+        logger.info("Base de Conocimiento Tier-2 recargada en RAM tras senal Pub/Sub.")
+
     async def startup(self) -> None:
-        """Abre el pool PostgreSQL 18 e hidrata PhysicsOracle en memoria RAM."""
+        """Abre el pool PostgreSQL 18, registra el Consumer Group Redis 8 e hidrata PhysicsOracle."""
         await self.db_pool.open()
         try:
             snapshot = await load_knowledge_base_async(self.db_pool)
-            self.oracle = PhysicsOracle(snapshot)
-            logger.info("Pool Tier-2 inicializado: workers=%d batch_size=%d", int(self._worker_cfg.num_workers), int(self._worker_cfg.batch_size))
+            self.oracle = PhysicsOracle(snapshot, default_language_iso=self._worker_cfg.default_language_iso)
+            await self.ensure_consumer_group()
+            self.touch_heartbeat()
+            logger.info(
+                "Pool Tier-2 inicializado: workers=%d batch_size=%d lang=%s stream=%s",
+                int(self._worker_cfg.num_workers),
+                int(self._worker_cfg.batch_size),
+                str(self._worker_cfg.default_language_iso),
+                str(self._redis_cfg.stream_name),
+            )
         except Exception:
             await self.db_pool.close()
             await self.redis_client.aclose()
             raise
 
     async def shutdown(self) -> None:
-        """Cierra de forma determinista los pools de PostgreSQL 18 y Redis."""
+        """Cierra de forma determinista los pools de PostgreSQL 18 y Redis y purga el latido."""
         await self.db_pool.close()
         await self.redis_client.aclose()
+        Path(self._worker_cfg.heartbeat_path).unlink(missing_ok=True)
         logger.info("Conexiones Tier-2 de PostgreSQL 18 y Redis cerradas.")
 
-    async def drain_and_persist_batch(self, worker_id: int = 0) -> int:
-        """Extrae un micro-lote FIFO de Redis, vectoriza en Polars y persiste en BD."""
+    async def _process_stream_entries(self, entries: list[StreamEntry], worker_id: int = 0) -> int:
+        """Persiste eventos validos en PostgreSQL 18 antes de enrutar DLQ y confirmar XACK+XDEL."""
         if self.oracle is None:
             raise RuntimeError("PhysicsWorkerPool no inicializado: invoque startup() antes de consumir.")
 
-        first_item = await self.redis_client.blpop(self._redis_cfg.queue_name, timeout=1.0)
-        if not first_item:
-            return 0
+        valid_items, dlq_items = partition_stream_entries(entries, self.oracle, worker_id=int(worker_id))
+        rows_to_insert = compute_dimuon_batch_kinematics([item[1] for item in valid_items], self.oracle)
 
-        raw_messages: list[str] = [str(first_item[1])]
-        remaining = int(self._worker_cfg.batch_size) - 1
-        if remaining > 0:
-            extra_items = await self.redis_client.lpop(self._redis_cfg.queue_name, count=remaining)
-            if isinstance(extra_items, list):
-                raw_messages.extend(str(item) for item in extra_items)
-            elif isinstance(extra_items, str):
-                raw_messages.append(extra_items)
+        # Persistencia transaccional ANTES de XACK: si PostgreSQL falla, PEL retiene las entradas intactas
+        if rows_to_insert:
+            async with self.db_pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.executemany(INSERT_PHYSICS_EVENTS_SQL, rows_to_insert)
+                await conn.commit()
 
-        valid_payloads = validate_raw_collision_batch(raw_messages, self.oracle, worker_id=int(worker_id))
-        rows_to_insert = compute_dimuon_batch_kinematics(valid_payloads, self.oracle)
-        if not rows_to_insert:
-            return 0
-
-        async with self.db_pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.executemany(INSERT_PHYSICS_EVENTS_SQL, rows_to_insert)
-            await conn.commit()
+        entry_ids = [str(entry_id) for entry_id, _ in entries]
+        async with self.redis_client.pipeline(transaction=True) as pipe:
+            for origin_id, reason_code, raw_payload in dlq_items:
+                pipe.xadd(
+                    str(self._redis_cfg.dlq_stream_name),
+                    {
+                        "origin_id": str(origin_id),
+                        "reason": str(reason_code),
+                        "raw_payload": str(raw_payload),
+                    },
+                    maxlen=int(self._redis_cfg.dlq_max_len),
+                    approximate=True,
+                )
+            pipe.xack(str(self._redis_cfg.stream_name), str(self._redis_cfg.consumer_group), *entry_ids)
+            pipe.xdel(str(self._redis_cfg.stream_name), *entry_ids)
+            await pipe.execute()
 
         z_candidates = sum(1 for row in rows_to_insert if row[7])
-        if z_candidates > 0:
-            logger.info("[Worker %d] Lote persistido: eventos=%d candidatos_z=%d", int(worker_id), len(rows_to_insert), int(z_candidates))
+        if z_candidates > 0 or dlq_items:
+            logger.info(
+                "[Worker %d] Lote Stream confirmado: persistidos=%d candidatos_z=%d dlq=%d",
+                int(worker_id),
+                len(rows_to_insert),
+                int(z_candidates),
+                len(dlq_items),
+            )
         return int(len(rows_to_insert))
 
+    async def reclaim_stale_entries(self, worker_id: int = 0) -> int:
+        """Reclama mediante XAUTOCLAIM entradas pendientes en PEL tras caida de otro consumidor."""
+        if self.oracle is None:
+            raise RuntimeError("PhysicsWorkerPool no inicializado: invoque startup() antes de reclamar.")
+
+        consumer_name = f"{self._consumer_prefix}-{int(worker_id)}"
+        raw_result = await self.redis_client.xautoclaim(
+            name=str(self._redis_cfg.stream_name),
+            groupname=str(self._redis_cfg.consumer_group),
+            consumername=consumer_name,
+            min_idle_time=int(self._redis_cfg.claim_idle_ms),
+            start_id="0-0",
+            count=int(self._worker_cfg.batch_size),
+        )
+        claimed_raw = raw_result[1] if isinstance(raw_result, (list, tuple)) and len(raw_result) >= 2 else []
+        claimed: list[StreamEntry] = [(str(eid), fields) for eid, fields in claimed_raw if isinstance(fields, dict)]
+        if not claimed:
+            return 0
+        logger.warning("[Worker %d] Reclamados %d eventos pendientes tras fallo previo (XAUTOCLAIM).", int(worker_id), len(claimed))
+        return await self._process_stream_entries(claimed, worker_id=int(worker_id))
+
+    async def drain_and_persist_batch(self, worker_id: int = 0) -> int:
+        """Extrae un micro-lote del Redis 8 Stream via XREADGROUP y confirma solo tras commit en BD."""
+        if self.oracle is None:
+            raise RuntimeError("PhysicsWorkerPool no inicializado: invoque startup() antes de consumir.")
+
+        consumer_name = f"{self._consumer_prefix}-{int(worker_id)}"
+        try:
+            response = await self.redis_client.xreadgroup(
+                groupname=str(self._redis_cfg.consumer_group),
+                consumername=consumer_name,
+                streams={str(self._redis_cfg.stream_name): ">"},
+                count=int(self._worker_cfg.batch_size),
+                block=1000,
+            )
+        except redis.ResponseError as exc:
+            if "NOGROUP" in str(exc):
+                await self.ensure_consumer_group()
+                return 0
+            raise
+
+        if not response:
+            return 0
+        entries: list[StreamEntry] = [(str(eid), fields) for eid, fields in response[0][1] if isinstance(fields, dict)]
+        if not entries:
+            return 0
+        return await self._process_stream_entries(entries, worker_id=int(worker_id))
+
+    async def _kb_reload_listener(self) -> None:
+        """Escucha senales Pub/Sub de recarga KB desde Tier-0 para mantener paridad de reglas en RAM."""
+        channel = str(self._redis_cfg.kb_reload_channel)
+        pubsub = self.redis_client.pubsub()
+        await pubsub.subscribe(channel)
+        try:
+            while not self.shutdown_event.is_set():
+                try:
+                    message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                    if message is not None and str(message.get("data", "")) == "reload":
+                        await self.reload_knowledge_base()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.error("Fallo en suscriptor Pub/Sub de recarga KB: %s", str(exc))
+                    await asyncio.sleep(float(self._worker_cfg.backoff_initial_sec))
+        finally:
+            try:
+                await pubsub.unsubscribe(channel)
+                await pubsub.aclose()
+            except Exception as exc:
+                logger.warning("Error al cerrar suscriptor Pub/Sub Tier-2: %s", str(exc))
+
     async def _worker_loop(self, worker_id: int) -> None:
-        """Bucle resiliente con backoff exponencial acotado ante fallos de red."""
+        """Bucle resiliente con consumo XREADGROUP, recuperacion XAUTOCLAIM y latido sano."""
         backoff = float(self._worker_cfg.backoff_initial_sec)
         max_backoff = float(self._worker_cfg.backoff_max_sec)
+        reclaim_interval_sec = max(1.0, float(self._redis_cfg.claim_idle_ms) / 1000.0)
+        last_reclaim = time.monotonic()
 
         while not self.shutdown_event.is_set():
             try:
                 await self.drain_and_persist_batch(worker_id=int(worker_id))
+                if int(worker_id) == 0 and (time.monotonic() - last_reclaim) >= reclaim_interval_sec:
+                    await self.reclaim_stale_entries(worker_id=0)
+                    last_reclaim = time.monotonic()
+                self.touch_heartbeat()
                 backoff = float(self._worker_cfg.backoff_initial_sec)
             except asyncio.CancelledError:
                 raise
@@ -201,15 +382,20 @@ class PhysicsWorkerPool:
                 backoff = min(backoff * 2.0, max_backoff)
 
     async def run(self) -> None:
-        """Ejecuta el pool paralelo de workers y gestiona drenaje limpio ante SIGTERM."""
+        """Ejecuta el pool paralelo, escucha recargas KB y drena cooperativamente ante SIGTERM."""
         await self.startup()
-        workers = [asyncio.create_task(self._worker_loop(i)) for i in range(int(self._worker_cfg.num_workers))]
+        tasks = [asyncio.create_task(self._worker_loop(i)) for i in range(int(self._worker_cfg.num_workers))]
+        tasks.append(asyncio.create_task(self._kb_reload_listener()))
         try:
             await self.shutdown_event.wait()
-            logger.warning("Senal de apagado recibida. Cancelando workers inactivos y drenando transacciones...")
-            for task in workers:
-                task.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
+            logger.warning("Senal de apagado recibida. Drenando lotes en vuelo cooperativamente (max 10s)...")
+            try:
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10.0)
+            except TimeoutError:
+                logger.warning("Tiempo de drenaje excedido; cancelando tareas residuales.")
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await self.shutdown()
 

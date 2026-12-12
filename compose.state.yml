@@ -15,7 +15,8 @@ services:
       # Arbol soberano DDL/DML en solo lectura y gancho determinista de arranque en frio
       - ./db:/opt/db:ro
       - ./db/bootstrap_db.sh:/docker-entrypoint-initdb.d/00_bootstrap.sh:ro
-      - ./backup.dump:/opt/backup/backup.dump:ro
+      # Montaje de directorio para evitar directorios fantasma backup.dump/ en clones limpios
+      - ./backups:/opt/backup:ro
     networks:
       - stef_net
     command:

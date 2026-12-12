@@ -43,6 +43,11 @@ services:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./CITATION.cff:/app/CITATION.cff:ro
+      - ./LICENSE:/app/LICENSE:ro
+      - ./README.md:/app/README.md:ro
+      - ./CONTRIBUTING.md:/app/CONTRIBUTING.md:ro
+      - ./docs/policies:/app/docs/policies:ro
     environment:
       - API_BASE_URL=http://stef-api:8000
       - COVERAGE_FILE=/tmp/.coverage
@@ -54,3 +59,28 @@ services:
     networks:
       - stef_net
     command: ["tail", "-f", "/dev/null"]
+
+  stef-perf:
+    profiles:
+      - perf
+    build:
+      context: .
+      args:
+        COMPONENT: test
+    container_name: stef-perf
+    env_file: .env
+    volumes:
+      - ./src:/app/src:ro
+    environment:
+      - API_BASE_URL=http://stef-api:8000
+      - PERF_TOTAL_REQUESTS=${PERF_TOTAL_REQUESTS:-100}
+      - PERF_CONCURRENCY=${PERF_CONCURRENCY:-10}
+      - PERF_MAX_P95_MS=${PERF_MAX_P95_MS:-500.0}
+      - PERF_MAX_PG_CONNECTIONS=${PERF_MAX_PG_CONNECTIONS:-20}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - stef_net
+    command: ["python", "-m", "stef_twin.sim.perf_gate"]

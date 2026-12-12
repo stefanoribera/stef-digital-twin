@@ -10,6 +10,9 @@
 # Datos y backups
 data/
 *.dump
+**/*.dump
+backups/
+docs/handover/
 *.sql
 
 # Artefactos Python
@@ -18,6 +21,11 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+**/__pycache__/
+**/*.pyc
+.coverage
+.pytest_cache/
+.ruff_cache/
 .uv/
 
 # Varios

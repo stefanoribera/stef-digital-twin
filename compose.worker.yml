@@ -21,12 +21,13 @@ services:
     environment:
       - POLARS_MAX_THREADS=2
     command: python -m stef_twin.worker.consumer
-    # Sondeo O(1) sobre procfs para auditar el supervisor headless sin abrir sockets DB
+    # Sondeo real de vitalidad sobre latido atomico en disco (<= 30s) sin cargar Polars ni abrir sockets DB
     healthcheck:
-      test: ["CMD", "python", "-c", "import pathlib; assert 'stef_twin.worker.consumer' in pathlib.Path('/proc/1/cmdline').read_text()"]
+      test: ["CMD", "python", "-c", "import math, pathlib, sys, time; from stef_twin.engine.config import load_worker_settings; p = pathlib.Path(load_worker_settings().heartbeat_path); ts = float(p.read_text(encoding='utf-8').strip()) if p.is_file() else float('nan'); sys.exit(0 if math.isfinite(ts) and (time.time() - ts) <= 30.0 else 1)"]
       interval: 10s
       timeout: 3s
       retries: 5
+      start_period: 15s
     deploy:
       resources:
         limits:

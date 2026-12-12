@@ -1,6 +1,6 @@
 services:
   stef-redis:
-    image: redis:7.2-alpine
+    image: redis:8-alpine
     container_name: stef-redis
     restart: unless-stopped
     env_file: .env
@@ -14,8 +14,13 @@ services:
       - "noeviction"
       - "--save"
       - ""
+      # Persistencia AOF (RPO <= 1s) para evitar perdida de eventos en Streams ante reinicios
       - "--appendonly"
-      - "no"
+      - "yes"
+      - "--appendfsync"
+      - "everysec"
+    volumes:
+      - redisdata:/data
     networks:
       - stef_net
     healthcheck:
@@ -27,6 +32,9 @@ services:
       resources:
         limits:
           memory: '768M'
+
+volumes:
+  redisdata:
 
 networks:
   stef_net:

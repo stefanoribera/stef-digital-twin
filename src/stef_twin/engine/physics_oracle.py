@@ -54,6 +54,10 @@ class PhysicsOracle:
         if pole is None:
             raise RuntimeError(f"Fallo critico (Fail-Closed): polo de resonancia ausente en RAM: {particle_code}")
         return pole
+    
+    def get_fair_profile(self, profile_code: str) -> FairDatasetProfile:
+        """Devuelve un perfil FAIR activo en RAM aplicando politica Fail-Closed."""
+        return self._require_fair_profile(profile_code)
 
     def _require_fair_profile(self, profile_code: str) -> FairDatasetProfile:
         """Recupera un perfil FAIR obligatorio o aborta en modo Fail-Closed."""
@@ -69,52 +73,56 @@ class PhysicsOracle:
         below_min = val < rule.min_value if rule.is_min_inclusive else val <= rule.min_value
         above_max = val > rule.max_value if rule.is_max_inclusive else val >= rule.max_value
         return bool(below_min or above_max)
+    
+    def _build_hard_stop(self, rule: KinematicGuardrail, actual_value: float, language_iso: str) -> dict[str, Any]:
+        """Construye una decision normalizada HARD_STOP interpolada con SAP T100."""
+        params = {
+            "actual": float(actual_value),
+            "min_val": float(rule.min_value),
+            "max_val": float(rule.max_value),
+        }
+        reason = self._snapshot.resolve_message(rule.violation_code, params, language_iso)
+        return {
+            "status": "HARD_STOP",
+            "code": rule.violation_code,
+            "classification": "REJECTED",
+            "reason": reason,
+            "params": params,
+        }
 
     def evaluate_kinematics(self, payload: CollisionPayload, language_iso: str | None = None) -> dict[str, Any]:
-        """Evalua momento transverso, pseudorapidez y angulo azimutal contra el LHC/CMS."""
+        """Evalua envolventes ADC del sensor y limites fisicos LHC/CMS en O(1) RAM."""
         lang = str(language_iso or self._default_language_iso).strip().lower()
-        pt_rule = self._require_guardrail("LHC_MAX_SINGLE_PARTICLE_PT_GEV")
-        eta_rule = self._require_guardrail("CMS_MUON_ACCEPTANCE_ETA")
+        adc_pt_rule = self._require_guardrail("RAW_SENSOR_PT_CEILING_GEV")
+        lhc_pt_rule = self._require_guardrail("LHC_MAX_SINGLE_PARTICLE_PT_GEV")
+        adc_eta_rule = self._require_guardrail("RAW_SENSOR_ETA_BOUNDS")
+        cms_eta_rule = self._require_guardrail("CMS_MUON_ACCEPTANCE_ETA")
         phi_rule = self._require_guardrail("AZIMUTHAL_ANGLE_PHI_RAD")
 
-        # Regla 1: Conservacion de energia y limite de haz LHC Run-3 (0 < pT <= 6800 GeV)
+        # Regla 1a: Dominio de conversor ADC (0 < pT <= 10000 GeV) -> separa pT <= 0 de pT > 6800
         for pt_val in (float(payload.pt1), float(payload.pt2)):
-            if self._violates_bounds(pt_val, pt_rule):
-                params = {"actual": pt_val, "min_val": pt_rule.min_value, "max_val": pt_rule.max_value}
-                reason = self._snapshot.resolve_message(pt_rule.violation_code, params, lang)
-                return {
-                    "status": "HARD_STOP",
-                    "code": pt_rule.violation_code,
-                    "classification": "REJECTED",
-                    "reason": reason,
-                    "params": params,
-                }
+            if self._violates_bounds(pt_val, adc_pt_rule):
+                return self._build_hard_stop(adc_pt_rule, pt_val, lang)
 
-        # Regla 2: Aceptancia geometrica fiducial del detector de muones CMS (|eta| <= 2.4)
+        # Regla 1b: Conservacion de energia por haz LHC Run-3 (pT <= 6800 GeV)
+        for pt_val in (float(payload.pt1), float(payload.pt2)):
+            if self._violates_bounds(pt_val, lhc_pt_rule):
+                return self._build_hard_stop(lhc_pt_rule, pt_val, lang)
+
+        # Regla 2a: Cobertura calorimetrica frontal maxima del sensor (|eta| <= 5.0)
         for eta_val in (float(payload.eta1), float(payload.eta2)):
-            if self._violates_bounds(eta_val, eta_rule):
-                params = {"actual": abs(eta_val), "min_val": eta_rule.min_value, "max_val": eta_rule.max_value}
-                reason = self._snapshot.resolve_message(eta_rule.violation_code, params, lang)
-                return {
-                    "status": "HARD_STOP",
-                    "code": eta_rule.violation_code,
-                    "classification": "REJECTED",
-                    "reason": reason,
-                    "params": params,
-                }
+            if self._violates_bounds(eta_val, adc_eta_rule):
+                return self._build_hard_stop(adc_eta_rule, abs(eta_val), lang)
+
+        # Regla 2b: Aceptancia fiducial de camaras de muones CMS (|eta| <= 2.4)
+        for eta_val in (float(payload.eta1), float(payload.eta2)):
+            if self._violates_bounds(eta_val, cms_eta_rule):
+                return self._build_hard_stop(cms_eta_rule, abs(eta_val), lang)
 
         # Regla 3: Dominio ciclico azimutal exacto [-pi, pi]
         for phi_val in (float(payload.phi1), float(payload.phi2)):
             if self._violates_bounds(phi_val, phi_rule):
-                params = {"actual": phi_val, "min_val": phi_rule.min_value, "max_val": phi_rule.max_value}
-                reason = self._snapshot.resolve_message(phi_rule.violation_code, params, lang)
-                return {
-                    "status": "HARD_STOP",
-                    "code": phi_rule.violation_code,
-                    "classification": "REJECTED",
-                    "reason": reason,
-                    "params": params,
-                }
+                return self._build_hard_stop(phi_rule, phi_val, lang)
 
         pass_reason = self._snapshot.resolve_message("OPT_KINEMATICS_PASS", {}, lang)
         return {

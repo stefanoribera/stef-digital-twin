@@ -6,9 +6,18 @@ This repository contains a Proof-of-Concept (PoC) data pipeline I engineered to 
 
 I aligned the architecture strictly with **European Open Science Cloud (EOSC-Synergy)** guidelines:
 
-* **D3.1 (Software Quality):** Containerized, decoupled microservices built via component-aware dependency trees.
-* **D3.2 (Service Integration / SQAaaS):** Declarative JePL Pipeline-as-Code (`.sqa/config.yml` + `Jenkinsfile`) automating `ruff` (`[QC.Sty]`), `bandit` SAST (`[QC.Sec]`), `pytest-cov` `>=70%` (`[QC.Uni]`), and `LICENSE`/`CITATION.cff` (`[QC.Lic]`/`[QC.Met]`).
-* **D3.3 (FAIR Data Principles):** Implementation of JSON-LD metadata for machine-actionable interoperability.
+* **D3.1 (Software Quality):** Containerized, decoupled microservices (`v2.1.0`) with [CONTRIBUTING.md](CONTRIBUTING.md), service policies (`docs/policies/` `[SvcQC.Pol]`), OpenAPI contract verification (`[SvcQC.Api]`), and containerized load testing (`[SvcQC.Per]`).
+* **D3.2 (Service Integration / SQAaaS):** Self-contained ephemeral CI stack (`.sqa/docker-compose.yml`) and declarative JePL Pipeline-as-Code (`.sqa/config.yml` + `Jenkinsfile`) automating `ruff` (`[QC.Sty]`), `bandit` SAST (`[QC.Sec]`), `pytest-cov >= 70%` (`[QC.Uni]`), functional + `[SvcQC.Per]` verification, and `LICENSE`/`CITATION.cff`/`CONTRIBUTING.md`/`docs/policies/` (`[QC.Doc]`/`[QC.Lic]`/`[QC.Met]`).
+* **D3.3 (FAIR Data Principles):** Machine-actionable JSON-LD (`application/ld+json` with HTTP `Accept` negotiation, resolvable `PUBLIC_BASE_URL` PIDs, QUDT `unitUri`, `datePublished`/`dateModified`, CERN CMS Open Data `isBasedOn` DOI) and RFC 8288 `Link` headers on Apache Arrow IPC streams.
+
+## 🆕 What's New in `v2.1.0` (Phase 7.2 Upgrades)
+
+`v2.1.0` hardens cold-boot determinism, data-path streaming, broker reliability, FAIR interoperability, and EOSC-Synergy D3.1/D3.2/D3.3 quality compliance:
+
+* **Cold-Boot Determinism & Ephemeral JePL CI (`7.2A`):** Split O(1) `to_regclass` vs occupancy checks in `db/bootstrap_db.sh` for clean PostgreSQL 18 cold boots; mounted backups safely under `./backups:/opt/backup:ro`; introduced self-contained `.sqa/docker-compose.yml` (`-p stef-sqa`) requiring zero `.env` or `backup.dump`; removed unused `numpy` from `[compute]` and reduced Docker build context via `.dockerignore`.
+* **Bounded Zero-Copy Streaming, 5-Guardrail Oracle & Deep Probes (`7.2B`):** Replaced ad-hoc ADBC connections with a bounded `LifoQueue` pool (`autocommit=True`, zero `idle in transaction`) and incremental Apache Arrow IPC chunk streaming (`GET /physics/z-bosons`); activated all 5 fail-closed PostgreSQL 18 kinematic guardrails; added deep `/health` & `/health/ready` (`HTTP 503` on Postgres/Redis outage), `/health/live`, dynamic `GET /telemetry/metadata` sensor bounds for Tier-4 UI, and atomic POSIX worker heartbeats.
+* **Redis 8 Streams, DLQ & Live Pub/Sub Reload (`7.2C`):** Upgraded Tier-1 to `redis:8-alpine` with AOF persistence (`everysec`); migrated ingestion/consumption from legacy lists to atomic Lua `XLEN`+`XADD` Streams, Consumer Groups (`XREADGROUP` with `NOGROUP` self-heal), PostgreSQL-commit-before-`XACK`/`XDEL`, Dead-Letter Queue (`cms_collisions_dlq`), `XAUTOCLAIM` stale-PEL recovery, cooperative `10s` `SIGTERM` draining, and live `POST /knowledge-base/reload` propagation via Redis Pub/Sub.
+* **EOSC D3.3 FAIR Remediation & D3.1 Governance/QA (`7.2D`):** Added idempotent `date_published`, `unit_uri` (QUDT), and `source_dataset_doi` (CERN CMS Open Data DOI) columns to `core.fair_dataset_profiles`; replaced dead `w3id.org` PIDs with resolvable `PUBLIC_BASE_URL` URIs; served `application/ld+json` with HTTP `Accept` negotiation (`application/ld+json`, `application/json`, `*/*`, `406`); added hermetic QA & OpenAPI `[SvcQC.Api]` tests (`86.78%` branch+statement coverage, zero DB pollution), `[SvcQC.Per]` load harness (`stef_twin.sim.perf_gate`), `CONTRIBUTING.md`, and `docs/policies/` (`[SvcQC.Pol]`).
 
 ## 🏗️ System Architecture
 
@@ -19,12 +28,12 @@ I shattered the monolithic infrastructure into an event-driven, fully asynchrono
 * Executes an atomic Lua script to enforce HTTP backpressure, securely offloading telemetry to the broker.
 
 
-2. **Tier-1: Message Broker (`Redis 7.2`)**
-* In-memory FIFO queue decoupling the ingestion layer from the compute layer.
+2. **Tier-1: Message Broker (`Redis 8 Streams`)**
+* Persistent AOF Redis 8 Streams (`cms_collisions_stream`), Consumer Groups, Dead-Letter Queue (`cms_collisions_dlq`), `XAUTOCLAIM` stale-PEL recovery, and Redis Pub/Sub live Knowledge Base reload notifications (`stef_kb_reload`).
 
 
 3. **Tier-2: Compute Engine (`Python asyncio` + `Polars`)**
-* A headless pool of asynchronous workers. Pulls payloads from Redis and utilizes the Rust-backed Polars engine for hardware-squeezed, vectorized kinematic calculations.
+* A headless pool of asynchronous workers consuming Redis 8 Streams via `XREADGROUP`, committing PostgreSQL 18 batches strictly before `XACK`/`XDEL`, executing Rust-backed Polars vectorized relativistic kinematics, and publishing atomic POSIX health heartbeats.
 
 
 4. **Tier-3: Sovereign State (`PostgreSQL 18` + `pgvector`)**
@@ -81,20 +90,36 @@ docker compose exec stef-worker python -m stef_twin.sim.telemetry_ingest
 docker compose exec -e BEAM_MAX_BATCHES=5 stef-worker python -m stef_twin.sim.beam_simulator
 ```
 
-4. Execute the containerized EOSC-Synergy D3.1/D3.2/D3.3 Quality Gate (`ruff`, `bandit`, `pytest --cov >= 70%`):
+4. Execute the isolated ephemeral EOSC-Synergy D3.1/D3.2/D3.3 Quality Gate (`ruff`, `bandit`, `pytest --cov >= 70%`, `[SvcQC.Per]` load gate, and `qc_doc`):
 
 ```bash
-docker compose --profile qa run --rm stef-qa sh -c "ruff check src tests && bandit -c pyproject.toml -r src/stef_twin && pytest --cov"
+docker compose -p stef-sqa -f .sqa/docker-compose.yml up -d --wait \
+  && docker compose -p stef-sqa -f .sqa/docker-compose.yml exec -T stef-qa sh -c \
+     "ruff check src tests && bandit -c pyproject.toml -r src/stef_twin && pytest --cov -q --tb=short && python -m stef_twin.sim.perf_gate" \
+  && docker compose -p stef-sqa -f .sqa/docker-compose.yml down -v
+```
+
+5. Run the containerized `[SvcQC.Per]` load verification profile against a live stack:
+
+```bash
+docker compose --profile perf run --rm stef-perf
 ```
 
 *Access the Zero-Copy Arrow IPC & FAIR JSON-LD Dashboard at `http://127.0.0.1:8501`.*
+
+## 📜 Governance & Service Policies (EOSC D3.1 `[QC.Man]` / `[SvcQC.Pol]`)
+
+* [Contributing Guidelines](CONTRIBUTING.md)
+* [Acceptable Use Policy](docs/policies/ACCEPTABLE_USE_POLICY.md)
+* [Terms of Use](docs/policies/TERMS_OF_USE.md)
+* [Privacy Policy](docs/policies/PRIVACY_POLICY.md)
 
 ## 🗺️ Future Architectural Enhancements
 
 * [x] **Memory Optimization:** Implement Zero-Copy memory architecture using Apache Arrow and ADBC.
 * [x] **Observability:** Deploy an isolated Presentation Layer (Streamlit) communicating strictly via REST IPC streams.
 * [ ] **High Availability:** Refactor the deployment topology into Kubernetes Helm charts for auto-scaling Compute nodes.
-* [x] **Quality Assurance (EOSC D3.1 & D3.2):** Implemented containerized CI/CD Quality Gates (`stef-qa`, `.sqa/config.yml`, `Jenkinsfile`) enforcing `ruff`, `bandit` SAST, and `pytest-cov` (`~80%` branch+statement coverage, exceeding the 70% baseline).
+* [x] **Quality Assurance (EOSC D3.1, D3.2 & D3.3):** Implemented isolated ephemeral CI/CD Quality Gates (`.sqa/docker-compose.yml`, `.sqa/config.yml`, `Jenkinsfile`) enforcing `ruff`, `bandit` SAST, `pytest-cov` (`>85%` branch+statement coverage), OpenAPI `[SvcQC.Api]`, `[SvcQC.Per]` load harness, and FAIR JSON-LD content negotiation.
 
 ---
 

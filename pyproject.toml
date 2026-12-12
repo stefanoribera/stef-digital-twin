@@ -1,6 +1,6 @@
 [project]
 name = "stef-twin"
-version = "2.0.0"
+version = "2.1.0"
 # Licencia SPDX explicita para cumplimiento EOSC-Synergy D3.1 [QC.Lic]
 license = "Apache-2.0"
 description = "EOSC Digital Twin Infrastructure"
@@ -26,7 +26,7 @@ api = [
 compute = [
     # Simuladores CLI (beam_simulator / telemetry_ingest) comparten la imagen compute
     "httpx>=0.28.1",
-    "numpy>=2.0.0",
+    # numpy eliminado de compute: consumer.py y telemetry_ingest.py operan 100% en Polars Rust nativo
     "polars>=1.20.0",
     "psycopg[binary]>=3.2.0",
     "psycopg-pool>=3.2.0",
@@ -53,6 +53,8 @@ packages = ["src/stef_twin"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Directorio efimero escribible bajo ejecucion rootless (uid 10001) en contenedores solo lectura
+cache_dir = "/tmp/pytest_cache"
 
 [tool.coverage.run]
 source = ["src/stef_twin"]

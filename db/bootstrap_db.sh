@@ -25,17 +25,31 @@ set -eu
 
 DB_DDL_DIR="${DB_DDL_DIR:-/opt/db/ddl}"
 DB_DML_DIR="${DB_DML_DIR:-/opt/db/dml}"
-DB_DUMP_FILE="${DB_DUMP_FILE:-/opt/db/backup.dump}"
+DB_DUMP_FILE="${DB_DUMP_FILE:-/opt/backup/backup.dump}"
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] Verificando estado de public.telemetry en ${POSTGRES_DB}..."
 
-# Sondeo O(1) sobre socket Unix local: evita un Seq Scan de 58 MB sobre 1M de filas
-TELEMETRY_HAS_ROWS="$(
+# Sondeo O(1) en dos fases: PostgreSQL resuelve tablas en analisis sintactico antes de evaluar CASE
+TELEMETRY_EXISTS="$(
     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc \
-    "SELECT CASE WHEN to_regclass('public.telemetry') IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM (SELECT 1 FROM public.telemetry LIMIT 1) AS probe) END;"
+    "SELECT CASE WHEN to_regclass('public.telemetry') IS NULL THEN 0 ELSE 1 END;"
 )"
 
-if [ "$TELEMETRY_HAS_ROWS" = "0" ] && [ -s "$DB_DUMP_FILE" ]; then
+if [ "$TELEMETRY_EXISTS" = "1" ]; then
+    TELEMETRY_HAS_ROWS="$(
+        psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc \
+        "SELECT COUNT(*) FROM (SELECT 1 FROM public.telemetry LIMIT 1) AS probe;"
+    )"
+else
+    TELEMETRY_HAS_ROWS="0"
+fi
+
+if [ -d "$DB_DUMP_FILE" ]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] ADVERTENCIA: ${DB_DUMP_FILE} es un directorio (montaje fantasma de Docker), no un archivo binario; se omite pg_restore."
+fi
+
+# Verifica archivo regular no vacio (-f && -s) para neutralizar directorios fantasma en clones limpios
+if [ "$TELEMETRY_HAS_ROWS" = "0" ] && [ -f "$DB_DUMP_FILE" ] && [ -s "$DB_DUMP_FILE" ]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] Tabla telemetry vacia o ausente. Restaurando archivo binario ${DB_DUMP_FILE}..."
     pg_restore \
         -U "$POSTGRES_USER" \
@@ -47,7 +61,7 @@ if [ "$TELEMETRY_HAS_ROWS" = "0" ] && [ -s "$DB_DUMP_FILE" ]; then
         "$DB_DUMP_FILE"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] Restauracion binaria de telemetria completada."
 else
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] Estado de telemetria preservado (ocupacion=${TELEMETRY_HAS_ROWS}). Se omite pg_restore."
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] Se omite pg_restore (ocupacion=${TELEMETRY_HAS_ROWS}, archivo_dump=${DB_DUMP_FILE})."
 fi
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DB-BOOTSTRAP] Aplicando contratos estructurales DDL desde ${DB_DDL_DIR}..."

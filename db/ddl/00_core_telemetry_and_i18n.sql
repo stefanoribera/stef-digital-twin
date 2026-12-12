@@ -156,6 +156,9 @@ CREATE TABLE IF NOT EXISTS core.fair_dataset_profiles (
     provenance_statement TEXT NOT NULL,
     measurement_unit_text VARCHAR(32) NOT NULL,
     measurement_unit_code VARCHAR(32) NOT NULL,
+    date_published DATE,
+    unit_uri VARCHAR(255),
+    source_dataset_doi VARCHAR(255),
     sensor_id_min INTEGER NOT NULL,
     sensor_id_max INTEGER NOT NULL,
     radiation_min_msvh DOUBLE PRECISION NOT NULL,
@@ -169,6 +172,12 @@ CREATE TABLE IF NOT EXISTS core.fair_dataset_profiles (
     CONSTRAINT chk_core_fair_radiation_bounds CHECK (radiation_min_msvh >= 0.0 AND radiation_min_msvh < radiation_max_msvh),
     CONSTRAINT chk_core_fair_query_limit CHECK (query_row_limit BETWEEN 1 AND 1000)
 );
+ALTER TABLE core.fair_dataset_profiles ADD COLUMN IF NOT EXISTS date_published DATE;
+ALTER TABLE core.fair_dataset_profiles ADD COLUMN IF NOT EXISTS unit_uri VARCHAR(255);
+ALTER TABLE core.fair_dataset_profiles ADD COLUMN IF NOT EXISTS source_dataset_doi VARCHAR(255);
 COMMENT ON TABLE core.fair_dataset_profiles IS 'Parametros dinamicos de interoperabilidad FAIR JSON-LD (EOSC D3.3) y cotas fisicas de sensores.';
 COMMENT ON COLUMN core.fair_dataset_profiles.persistent_id_uri_template IS 'Plantilla URI resoluble para garantizar identificadores globalmente unicos (FsF-F1).';
 COMMENT ON COLUMN core.fair_dataset_profiles.license_url IS 'URI de licencia abierta legible por evaluadores automaticos como F-UJI (FsF-R1.1).';
+COMMENT ON COLUMN core.fair_dataset_profiles.date_published IS 'Fecha de publicacion del conjunto de datos para cumplimiento FsF-F2-01M.';
+COMMENT ON COLUMN core.fair_dataset_profiles.unit_uri IS 'URI semantica QUDT/UCUM de la unidad medida para cumplimiento FsF-I1-02M.';
+COMMENT ON COLUMN core.fair_dataset_profiles.source_dataset_doi IS 'DOI de procedencia origen (CERN CMS Open Data) para relacion isBasedOn FsF-I3-01M.';

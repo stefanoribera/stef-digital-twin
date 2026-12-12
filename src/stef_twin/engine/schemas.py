@@ -60,7 +60,26 @@ class HealthStatusResponse(BaseModel):
     resonances_loaded: int = Field(description="Cantidad de polos de resonancia activos en RAM.")
     i18n_templates_loaded: int = Field(description="Cantidad de plantillas T100 cargadas en RAM.")
     fair_profiles_loaded: int = Field(description="Cantidad de perfiles FAIR JSON-LD cargados en RAM.")
+    postgres_ready: bool = Field(default=True, description="Disponibilidad activa del pool PostgreSQL 18 (SELECT 1).")
+    redis_ready: bool = Field(default=True, description="Disponibilidad activa del broker Redis (PING).")
 
+class LivenessStatusResponse(BaseModel):
+    """Contrato liviano de vitalidad del proceso ASGI (Kubernetes livenessProbe)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = Field(description="Estado vital del proceso Tier-0 (alive).")
+
+class TelemetryBoundsMetadata(BaseModel):
+    """Cotas fisicas dinamicas del anillo de sensores consultadas desde PostgreSQL 18."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sensor_id_min: int = Field(description="Identificador minimo valido del anillo de sensores.")
+    sensor_id_max: int = Field(description="Identificador maximo valido del anillo de sensores.")
+    radiation_min_msvh: float = Field(allow_inf_nan=False, description="Limite inferior fisico de dosis (mSv/h).")
+    radiation_max_msvh: float = Field(allow_inf_nan=False, description="Limite superior fisico de dosis (mSv/h).")
+    query_row_limit: int = Field(description="Maximo de lecturas devueltas por consulta telemetrica.")
 
 class OracleDecisionResponse(BaseModel):
     """Estructura normalizada de decision emitida por PhysicsOracle."""

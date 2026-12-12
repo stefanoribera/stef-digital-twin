@@ -119,6 +119,33 @@ def fetch_sensor_telemetry_jsonld(api_url: str, timeout_sec: float, sensor_id: i
         logger.error("Fallo al consultar telemetria FAIR: %s", str(exc))
         return None, str(exc)
 
+def extract_sensor_bounds(telemetry_meta: dict[str, Any]) -> tuple[int, int, int] | None:
+    """Extrae dinamicamente (min_id, max_id, default_id) desde /telemetry/metadata sin numeros magicos."""
+    raw_bounds = telemetry_meta.get("sensorBounds")
+    if not isinstance(raw_bounds, dict):
+        return None
+    try:
+        sensor_min = int(raw_bounds["sensor_id_min"])
+        sensor_max = int(raw_bounds["sensor_id_max"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if sensor_min <= 0 or sensor_min > sensor_max:
+        return None
+    sensor_default = int((sensor_min + sensor_max) // 2)
+    return sensor_min, sensor_max, sensor_default
+
+@st.cache_data(ttl=10)
+def fetch_telemetry_metadata(api_url: str, timeout_sec: float) -> dict[str, Any]:
+    """Recupera el descriptor JSON-LD FAIR y cotas dinamicas de sensores desde Tier-0."""
+    try:
+        with httpx.Client(timeout=float(timeout_sec)) as client:
+            response = client.get(f"{str(api_url)}/telemetry/metadata")
+            response.raise_for_status()
+            data = response.json()
+            return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        logger.warning("No se pudo recuperar metadatos FAIR de telemetria: %s", str(exc))
+        return {}
 
 def render_dashboard() -> None:
     """Renderiza el terminal de observabilidad cinematica y telemetria FAIR."""
@@ -129,6 +156,7 @@ def render_dashboard() -> None:
     st.title("EOSC Digital Twin: Cinemática del Bosón Z y Telemetría FAIR")
 
     fair_meta = fetch_fair_stream_metadata(ui_cfg.api_url, ui_cfg.http_timeout_sec)
+    telemetry_meta = fetch_telemetry_metadata(ui_cfg.api_url, ui_cfg.http_timeout_sec)
     unit_label = str(fair_meta.get("variableMeasured", {}).get("unitText", "GeV/c^2"))
 
     tab_physics, tab_fair = st.tabs(
@@ -166,12 +194,23 @@ def render_dashboard() -> None:
             st.info("Descriptor JSON-LD pendiente de conexion con Tier-0.")
 
         st.subheader("Consulta de Telemetría Sincrotrón (JSON-LD por Sensor)")
-        sensor_id = st.number_input("ID de Sensor", min_value=1, max_value=100, value=50, step=1)
-        telemetry_doc, tel_err = fetch_sensor_telemetry_jsonld(ui_cfg.api_url, ui_cfg.http_timeout_sec, int(sensor_id))
-        if tel_err is not None:
-            st.warning(f"Respuesta de telemetría: {tel_err}")
-        elif telemetry_doc is not None:
-            st.json(telemetry_doc)
+        sensor_bounds = extract_sensor_bounds(telemetry_meta)
+        if sensor_bounds is None:
+            st.warning("Cotas dinamicas de sensores no disponibles desde Tier-0 (/telemetry/metadata).")
+        else:
+            sensor_min, sensor_max, sensor_default = sensor_bounds
+            sensor_id = st.number_input(
+                "ID de Sensor",
+                min_value=int(sensor_min),
+                max_value=int(sensor_max),
+                value=int(sensor_default),
+                step=1,
+            )
+            telemetry_doc, tel_err = fetch_sensor_telemetry_jsonld(ui_cfg.api_url, ui_cfg.http_timeout_sec, int(sensor_id))
+            if tel_err is not None:
+                st.warning(f"Respuesta de telemetría: {tel_err}")
+            elif telemetry_doc is not None:
+                st.json(telemetry_doc)
 
 
 if __name__ == "__main__":

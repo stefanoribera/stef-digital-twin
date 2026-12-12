@@ -12,6 +12,7 @@ Arquitectura Bipartita (Cero Numeros Magicos):
 
 import logging
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from psycopg_pool import AsyncConnectionPool
@@ -69,6 +70,9 @@ class FairDatasetProfile:
     radiation_min_msvh: float
     radiation_max_msvh: float
     query_row_limit: int
+    date_published: date | None = None
+    unit_uri: str | None = None
+    source_dataset_doi: str | None = None
 
 
 @dataclass(frozen=True)
@@ -177,7 +181,10 @@ async def load_knowledge_base_async(pool: AsyncConnectionPool) -> KnowledgeBaseS
             sensor_id_max,
             radiation_min_msvh,
             radiation_max_msvh,
-            query_row_limit
+            query_row_limit,
+            date_published,
+            unit_uri,
+            source_dataset_doi
         FROM core.fair_dataset_profiles
         WHERE is_profile_active = TRUE
     """
@@ -251,6 +258,9 @@ async def load_knowledge_base_async(pool: AsyncConnectionPool) -> KnowledgeBaseS
                     radiation_min_msvh=float(row[15]),
                     radiation_max_msvh=float(row[16]),
                     query_row_limit=int(row[17]),
+                    date_published=row[18] if row[18] is not None else None,
+                    unit_uri=str(row[19]) if row[19] is not None else None,
+                    source_dataset_doi=str(row[20]) if row[20] is not None else None,
                 )
                 fair_profiles[profile.dataset_profile_code] = profile
 

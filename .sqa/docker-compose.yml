@@ -1,0 +1,169 @@
+# =============================================================================
+# STEF-TWIN: COMPOSICION CI AUTOCONTENIDA EOSC-SYNERGY D3.2 (JePL v2.1.0)
+# =============================================================================
+# Proposito Arquitectonico (D3.2 Seccion 3.2.1, Figura 3.1):
+#   1. Aislamiento Hermetico en Clones Limpios: elimina por completo la
+#      dependencia de .env, backup.dump, perfiles (--profile qa), puertos del
+#      host y redes externas (external: true), permitiendo ejecucion directa en
+#      Jenkins / SQAaaS y pruebas locales en paralelo sin colisionar con el
+#      despliegue de produccion sobre stef_net.
+#   2. Determinismo Causal en Arranque en Frio:
+#      - stef-db usa pg_isready -h 127.0.0.1 para no reportar Healthy mientras
+#        el socket Unix temporal ejecuta /docker-entrypoint-initdb.d/00_bootstrap.sh.
+#      - stef-qa hidrata 2000 filas sinteticas en public.telemetry al iniciar
+#        para garantizar cobertura real HTTP 200 FAIR JSON-LD sin backup.dump.
+#   3. Portabilidad de Ruta de Contexto: ${SQA_CONTEXT_DIR:-..} resuelve al
+#      directorio raiz del repositorio tanto en invocacion directa
+#      (docker compose -f .sqa/docker-compose.yml) como bajo --project-directory
+#      declarando SQA_CONTEXT_DIR=. en .sqa/config.yml.
+# =============================================================================
+
+services:
+  stef-db:
+    image: pgvector/pgvector:pg18
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_USER: "${CI_POSTGRES_USER:-stef_ci_admin}"
+      POSTGRES_PASSWORD: "${CI_POSTGRES_PASSWORD:-stef_ci_ephemeral_pg_pass}"
+      POSTGRES_DB: "${CI_POSTGRES_DB:-synchrotron_telemetry_ci}"
+      DB_DUMP_FILE: /opt/backup/backup.dump
+    volumes:
+      - "${SQA_CONTEXT_DIR:-..}/db:/opt/db:ro"
+      - "${SQA_CONTEXT_DIR:-..}/db/bootstrap_db.sh:/docker-entrypoint-initdb.d/00_bootstrap.sh:ro"
+    networks:
+      - sqa_net
+    # Perfil efimero ligero para ejecutores CI con RAM acotada
+    command:
+      - "postgres"
+      - "-c"
+      - "synchronous_commit=off"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "max_connections=50"
+    # -h 127.0.0.1 obliga a esperar el socket TCP real tras finalizar 00_bootstrap.sh
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  stef-redis:
+    image: redis:8-alpine
+    environment:
+      REDIS_PASSWORD: "${CI_REDIS_PASSWORD:-stef_ci_ephemeral_redis_pass}"
+    command:
+      - "redis-server"
+      - "--requirepass"
+      - "${CI_REDIS_PASSWORD:-stef_ci_ephemeral_redis_pass}"
+      - "--maxmemory"
+      - "128mb"
+      - "--maxmemory-policy"
+      - "noeviction"
+      - "--save"
+      - ""
+      - "--appendonly"
+      - "no"
+    networks:
+      - sqa_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  stef-api:
+    build:
+      context: "${SQA_CONTEXT_DIR:-..}"
+      dockerfile: Dockerfile
+      args:
+        COMPONENT: api
+    depends_on:
+      stef-db:
+        condition: service_healthy
+      stef-redis:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: stef-db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "${CI_POSTGRES_USER:-stef_ci_admin}"
+      POSTGRES_PASSWORD: "${CI_POSTGRES_PASSWORD:-stef_ci_ephemeral_pg_pass}"
+      POSTGRES_DB: "${CI_POSTGRES_DB:-synchrotron_telemetry_ci}"
+      REDIS_HOST: stef-redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${CI_REDIS_PASSWORD:-stef_ci_ephemeral_redis_pass}"
+      INGEST_API_KEY: "${CI_INGEST_API_KEY:-stef_ci_ephemeral_api_key}"
+      MAX_QUEUE_DEPTH: "${CI_MAX_QUEUE_DEPTH:-100000}"
+    volumes:
+      - "${SQA_CONTEXT_DIR:-..}/src:/app/src:ro"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - sqa_net
+    command: uvicorn stef_twin.api.gateway:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+
+  stef-qa:
+    build:
+      context: "${SQA_CONTEXT_DIR:-..}"
+      dockerfile: Dockerfile
+      args:
+        COMPONENT: test
+    depends_on:
+      stef-db:
+        condition: service_healthy
+      stef-redis:
+        condition: service_healthy
+      stef-api:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: stef-db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "${CI_POSTGRES_USER:-stef_ci_admin}"
+      POSTGRES_PASSWORD: "${CI_POSTGRES_PASSWORD:-stef_ci_ephemeral_pg_pass}"
+      POSTGRES_DB: "${CI_POSTGRES_DB:-synchrotron_telemetry_ci}"
+      REDIS_HOST: stef-redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${CI_REDIS_PASSWORD:-stef_ci_ephemeral_redis_pass}"
+      INGEST_API_KEY: "${CI_INGEST_API_KEY:-stef_ci_ephemeral_api_key}"
+      MAX_QUEUE_DEPTH: "${CI_MAX_QUEUE_DEPTH:-100000}"
+      API_URL: http://stef-api:8000
+      API_BASE_URL: http://stef-api:8000
+      TELEMETRY_NUM_ROWS: "2000"
+      COVERAGE_FILE: /tmp/.coverage
+      RUFF_CACHE_DIR: /tmp/ruff_cache
+    volumes:
+      # Montaje explicito en solo lectura de codigo, pruebas y artefactos documentales (README excluido en .dockerignore)
+      - "${SQA_CONTEXT_DIR:-..}/src:/app/src:ro"
+      - "${SQA_CONTEXT_DIR:-..}/tests:/app/tests:ro"
+      - "${SQA_CONTEXT_DIR:-..}/pyproject.toml:/app/pyproject.toml:ro"
+      - "${SQA_CONTEXT_DIR:-..}/CITATION.cff:/app/CITATION.cff:ro"
+      - "${SQA_CONTEXT_DIR:-..}/LICENSE:/app/LICENSE:ro"
+      - "${SQA_CONTEXT_DIR:-..}/README.md:/app/README.md:ro"
+      - "${SQA_CONTEXT_DIR:-..}/CONTRIBUTING.md:/app/CONTRIBUTING.md:ro"
+      - "${SQA_CONTEXT_DIR:-..}/docs/policies:/app/docs/policies:ro"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - sqa_net
+    # Hidrata telemetria efimera una sola vez para validar HTTP 200 FAIR JSON-LD en clones sin backup.dump
+    command: ["sh", "-c", "python -m stef_twin.sim.telemetry_ingest && touch /tmp/qa_ready && exec tail -f /dev/null"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/qa_ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+networks:
+  sqa_net:
+    driver: bridge

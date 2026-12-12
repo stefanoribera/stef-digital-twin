@@ -7,7 +7,7 @@ if [ ! -s .env ]; then
     exit 1
 fi
 
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Inicializando infraestructura Zero-Copy EOSC stef-twin v2.0..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Inicializando infraestructura Zero-Copy EOSC stef-twin v2.1.0..."
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Asegurando red puente aislada (stef_net)..."
 docker network create stef_net 2>/dev/null || true
 
@@ -36,4 +36,4 @@ docker compose build stef-api stef-worker stef-ui
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Desplegando y verificando salud de las 5 capas sobre stef_net..."
 docker compose up -d --wait stef-db stef-redis stef-api stef-worker stef-ui
 
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Infraestructura completa stef-twin v2.0 (Tiers 0-4) OPERATIVA."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [DEPLOY] Infraestructura completa stef-twin v2.1.0 (Tiers 0-4) OPERATIVA."

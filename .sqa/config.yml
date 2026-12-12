@@ -12,7 +12,7 @@
 
 config:
   node_agent: "docker_compose"
-  deploy_template: "docker-compose.yml"
+  deploy_template: ".sqa/docker-compose.yml"
   project_repos:
     stef-digital-twin:
       repo: "https://github.com/stefanoribera/stef-digital-twin.git"
@@ -46,13 +46,26 @@ sqa_criteria:
         container: stef-qa
         commands:
           - pytest tests/test_api_integration.py -v
+          - python -m stef_twin.sim.perf_gate
 
   qc_doc:
     repos:
       stef-digital-twin:
         container: stef-qa
         commands:
-          - python -c "import pathlib, yaml; assert pathlib.Path('CITATION.cff').is_file(); d = yaml.safe_load(pathlib.Path('CITATION.cff').read_text()); assert d['cff-version'] == '1.2.0' and d['license'] == 'Apache-2.0'"
+          - >-
+            python -c 'import pathlib, tomllib;
+            cff = {k.strip(): v.strip().strip(chr(34)) for ln in pathlib.Path("CITATION.cff").read_text(encoding="utf-8").splitlines() if ":" in ln and not ln.lstrip().startswith("#") for k, v in [ln.split(":", 1)]};
+            pyproj = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"));
+            lic = pathlib.Path("LICENSE").read_text(encoding="utf-8");
+            doc = pathlib.Path("README.md").read_text(encoding="utf-8");
+            contrib = pathlib.Path("CONTRIBUTING.md").read_text(encoding="utf-8");
+            policies = [pathlib.Path("docs/policies") / name for name in ("ACCEPTABLE_USE_POLICY.md", "TERMS_OF_USE.md", "PRIVACY_POLICY.md")];
+            assert cff.get("cff-version") == "1.2.0" and cff.get("license") == "Apache-2.0" and cff.get("version") == pyproj["project"]["version"] and "authors" in cff;
+            assert "Apache License" in lic and "Version 2.0" in lic;
+            assert len(doc.strip()) > 500 and "EOSC" in doc;
+            assert len(contrib.strip()) > 200 and "EOSC" in contrib;
+            assert all(p.is_file() and len(p.read_text(encoding="utf-8").strip()) > 200 for p in policies)'
 
 environment:
   LANG: "C.UTF-8"
